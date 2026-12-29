@@ -1,237 +1,244 @@
-from google_images_search import GoogleImagesSearch
-from flask import Flask, request, render_template, jsonify, redirect, url_for, g,session
+import csv
+from pathlib import Path
+
+from flask import Flask, flash, redirect, render_template, request, session, url_for
 from flask_sqlalchemy import SQLAlchemy
-import pyttsx3
-import pandas as pd
-import openai
-from flask import flash
+from werkzeug.security import check_password_hash, generate_password_hash
+
+BASE_DIR = Path(__file__).resolve().parent
 
 app = Flask(__name__)
+app.config.update(
+    SECRET_KEY="development-secret-key-change-in-production",
+    SQLALCHEMY_DATABASE_URI=f"sqlite:///{BASE_DIR / 'tourism.db'}",
+    SQLALCHEMY_TRACK_MODIFICATIONS=False,
+)
 
-class User_data(db.Model):
+db = SQLAlchemy(app)
+
+
+class UserData(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(100), nullable=False)
-    user_name = db.Column(db.String(100), nullable=False)
+    user_name = db.Column(db.String(100), unique=True, nullable=False)
     email = db.Column(db.String(120), unique=True, nullable=False)
     phone = db.Column(db.String(20), nullable=False)
     interesting_places = db.Column(db.String(200), nullable=False)
     interesting_categories = db.Column(db.String(200), nullable=False)
-    password = db.Column(db.String(100), nullable=False) 
+    password_hash = db.Column(db.String(256), nullable=False)
 
-def lock():
-    locations_data = {}    
-    locations = session.get('interesting_places')
-    catts=session.get('categories') 
-    for i in range(len(locc)):
-        if (locc[i] in locations or cat[i] in catts) and (placc[i] not in locations_data):
-            locations_data[placc[i]] =[img_1[i]]            
-            locations_data[placc[i]].append(img_2[i]) 
-            locations_data[placc[i]].append(img_3[i])             
-            locations_data[placc[i]].append(locc[i]) 
-            locations_data[placc[i]].append(cat[i])            
-    for i in range(len(pl1)):
-        if pl1[i] in locations_data:
-            txt= ds1[i]
-            locations_data[pl1[i]].append(txt) 
-    return locations_data
 
-#fetching images from google
-def get_google_image_urls(name):
-    image_urls = []
-    _search_params = {
-        'q': name,
-        'num': 3,  
-        'safe': 'high', 
-        'fileType': 'jpg|png',
-    }
-    gis.search(search_params=_search_params)
-    for image in gis.results():
-        image_urls.append(image.url)
-    return image_urls
+def read_csv(path):
+    try:
+        encoding = "utf-8-sig"
+        with path.open("r", encoding=encoding, newline="") as csv_file:
+            return list(csv.DictReader(csv_file))
+    except UnicodeDecodeError:
+        with path.open("r", encoding="cp1252", newline="") as csv_file:
+            return list(csv.DictReader(csv_file))
 
-# Function to close the database connection
-@app.teardown_appcontext
-def close_connection(exception):
-    db = getattr(g, '_database', None)
-    if db is not None:
-        db.close()
 
-# Route for the output.html
-@app.route('/')
+places = read_csv(BASE_DIR / "data" / "book5.csv")
+descriptions = read_csv(BASE_DIR / "data" / "descrption_2.csv")
+
+location_names = sorted({row["location"] for row in places if row.get("location")})
+category_names = sorted({row["category"] for row in places if row.get("category")})
+description_map = {row["Place"]: row["Description"] for row in descriptions}
+
+
+def recommendation_data(rows):
+    result = {}
+    for row in rows:
+        place_name = row["places"]
+        result[place_name] = [
+            row["img_1"],
+            row["img_2"],
+            row["img_3"],
+            row["location"],
+            row["category"],
+            description_map.get(place_name, "No description is available for this place yet."),
+        ]
+    return result
+
+
+def personalized_recommendations():
+    locations = [item.strip() for item in (session.get("interesting_places") or "").split(",") if item.strip()]
+    categories = [item.strip() for item in (session.get("categories") or "").split(",") if item.strip()]
+
+    if not locations and not categories:
+        return {}
+
+    filtered = [
+        row
+        for row in places
+        if (row["location"] in locations if locations else False)
+        or (row["category"] in categories if categories else False)
+    ]
+    return recommendation_data(filtered)
+
+
+@app.route("/")
 def index():
-    return render_template('register.html')
+    return redirect(url_for("register"))
 
-@app.route('/output')
+
+@app.route("/output")
 def output():
-    locations = session.get('interesting_places')
-    per_name = session.get('name')
-    return render_template('output.html',per_name=per_name.capitalize(),interesting_places=locations,locations_data=lock())
+    if not session.get("name"):
+        return redirect(url_for("login"))
+    locations = session.get("interesting_places")
+    return render_template(
+        "output.html",
+        per_name=session["name"].capitalize(),
+        interesting_places=locations,
+        locations_data=personalized_recommendations(),
+    )
 
-@app.route('/exploring', methods=['GET', 'POST'])
+
+@app.route("/exploring", methods=["GET", "POST"])
 def exploring():
-    place_name= request.form['name']
-    if place_name:        
-        prompt = f"provide me introduction of {place_name} in 100 words"
-        response = openai.Completion.create(
-                    engine='text-davinci-003',
-                    prompt=prompt,
-                    max_tokens=1000
-                )
-        description_part1 = response.choices[0].text.strip()                
-        prompt = f"when to visit {place_name} and time to be spent and budget of visiting in 100 words."
-        response = openai.Completion.create(
-                    engine='text-davinci-003',
-                    prompt=prompt,
-                    max_tokens=1000
-                )
-        description_part3 = response.choices[0].text.strip()        
-        prompt = f" how to visit {place_name} so that as a tourist i will be satsfied 100 words mention them as point wise manner"
-        response = openai.Completion.create(
-                    engine='text-davinci-003',
-                    prompt=prompt,
-                    max_tokens=1000
-                )
-        description_part4 = response.choices[0].text.strip()        
-        image_urls = get_google_image_urls(place_name)        
-        return render_template('exploring.html', place=place_name.capitalize(), image_urls=image_urls,description_part1= description_part1, description_part3= description_part3,description_part4= description_part4)
-    return render_template('exploring.html')
+    place_name = request.form.get("name", "").strip()
+    if not place_name:
+        return render_template("exploring.html")
 
-# Route for Explore page
-@app.route('/explore', methods=['GET', 'POST'])
+    matches = [row for row in places if row["places"].lower() == place_name.lower()]
+    if not matches:
+        image_urls = []
+    else:
+        row = matches[0]
+        image_urls = [row["img_1"], row["img_2"], row["img_3"]]
+
+    description = description_map.get(place_name, f"{place_name} is a tourist destination in India.")
+    return render_template(
+        "exploring.html",
+        place=place_name.capitalize(),
+        image_urls=image_urls,
+        description_part1=description,
+        description_part3="The best visiting time depends on the season, local festivals, and weather conditions.",
+        description_part4="Plan your route in advance, allow enough time for travel, and check opening hours before visiting.",
+    )
+
+
+@app.route("/explore", methods=["GET", "POST"])
 def explore():
-    if request.method == 'POST':
-        place_name = request.form['place']
-        prompt = f"provide me introduction of {place_name} in 100 words"
-        response = openai.Completion.create(
-                    engine='text-davinci-003',
-                    prompt=prompt,
-                    max_tokens=500
-                )
-        description_part1 = response.choices[0].text.strip()        
-        prompt = f" {place_name} is famous for 100 words."
-        response = openai.Completion.create(
-                    engine='text-davinci-003',
-                    prompt=prompt,
-                    max_tokens=500
-                )
-        description_part3 = response.choices[0].text.strip()        
-        prompt = f"what tourist places are there nearby {place_name} to visit in 100 words"
-        response = openai.Completion.create(
-                    engine='text-davinci-003',
-                    prompt=prompt,
-                    max_tokens=500
-                )
-        description_part2 = response.choices[0].text.strip()        
-        image_urls = get_google_image_urls(place_name)        
-        return render_template('explore.html', place=place_name.capitalize(), image_urls=image_urls, description_part1= description_part1, description_part2= description_part2, description_part3= description_part3)
-    return render_template('explore.html')
+    if request.method == "POST":
+        place_name = request.form.get("place", "").strip()
+        if place_name:
+            place_match = [row for row in places if row["places"].lower() == place_name.lower()]
+            location_match = [row for row in places if row["location"].lower() == place_name.lower()]
+            matches = place_match if place_match else location_match
 
-#Quick recommend 
-@app.route('/quick_recommend', methods=['GET', 'POST'])
+            if not matches:
+                image_urls = []
+            else:
+                row = matches[0]
+                image_urls = [row["img_1"], row["img_2"], row["img_3"]]
+
+            return render_template(
+                "explore.html",
+                place=place_name.capitalize(),
+                image_urls=image_urls,
+                description_part1=description_map.get(place_name, f"{place_name} is a destination in India."),
+                description_part2="Nearby attractions are available in the tourism dataset.",
+                description_part3="Check weather, opening hours, travel time, and local entry fees before planning your visit.",
+            )
+    return render_template("explore.html")
+
+
+@app.route("/quick_recommend", methods=["GET", "POST"])
 def quick_recommend():
-    lf = list(df['location'].unique())
-    cf = list(df['category'].unique())
-    if request.method == 'POST':
-        location_data = request.form.getlist('location')  
-        categories_data = request.form.getlist('categories') 
-        lst = []
-        locations_data = {}
-        if "All" in location_data:
-            location_data = lf
-        if "All" in categories_data:
-            categories_data = cf
-        for location in location_data:
-            cluster_number = cluster_data.get(location, -1)
-            if cluster_number != -1:
-                # Get all places in the same cluster
-                location_in_cluster = [place for place, cluster in cluster_data.items() if cluster == cluster_number]
-                for i in range(len(locc)):
-                    if locc[i] in location_in_cluster and cat[i] in categories_data and placc[i] not in lst:
-                        lst.append(placc[i])
-                        locations_data[placc[i]] =[img_1[i]]
-                        locations_data[placc[i]].append(img_2[i])             
-                        locations_data[placc[i]].append(img_3[i])             
-                        locations_data[placc[i]].append(locc[i]) 
-                        locations_data[placc[i]].append(cat[i]) 
-                for i in range(len(pl1)):
-                    if pl1[i] in locations_data:
-                        locations_data[pl1[i]].append(ds1[i])                   
-        return render_template('quick_recommend.html', places=lst, locations_data=locations_data)    
-    return render_template('quick_recommend.html')
+    if request.method == "POST":
+        selected_locations = request.form.getlist("location")
+        selected_categories = request.form.getlist("categories")
 
-@app.route('/login', methods=['GET', 'POST'])
+        if "All" in selected_locations:
+            selected_locations = location_names
+        if "All" in selected_categories:
+            selected_categories = category_names
+
+        filtered = places
+        if selected_locations:
+            filtered = [row for row in filtered if row["location"] in selected_locations]
+        if selected_categories:
+            filtered = [row for row in filtered if row["category"] in selected_categories]
+
+        rows = filtered
+        locations_data = recommendation_data(rows)
+        return render_template("quick_recommend.html", places=list(locations_data), locations_data=locations_data)
+
+    return render_template("quick_recommend.html")
+
+
+@app.route("/login", methods=["GET", "POST"])
 def login():
     error_message = None
-    if request.method == 'POST':
-        user_name = request.form['user_name']
-        password = request.form['password']
-        # Check if the user_name and password are in the database
-        user_data = User_data.query.filter_by(user_name=user_name).first()
-        if user_data:
-            if user_data.password == password:
-    # Store the preferences in the session
-                session['interesting_places'] = user_data.interesting_places
-                session['categories'] = user_data.interesting_categories
-                session['name']=user_data.name
-                interesting_places = session.get('interesting_places')
-                per_name = session.get('name')
-                print(per_name)
-                locations_data=lock()
-                return render_template('output.html', per_name=per_name.capitalize(),interesting_places=interesting_places,locations_data=locations_data)          
-            else:
-                # If the password is incorrect, display an error message
-                error_message = "Invalid password. Please try again."
-        else:
-            # If the user_name is not found in the database, display an error message
-            error_message = "User not found. Please register before login."
-    return render_template('login.html', error=error_message)
+    if request.method == "POST":
+        user_name = request.form.get("user_name", "").strip()
+        password = request.form.get("password", "")
+        user = db.session.execute(db.select(UserData).where(UserData.user_name == user_name)).scalar_one_or_none()
 
-@app.route('/register', methods=['GET', 'POST'])
+        if user and check_password_hash(user.password_hash, password):
+            session["user_id"] = user.id
+            session["interesting_places"] = user.interesting_places
+            session["categories"] = user.interesting_categories
+            session["name"] = user.name
+            return redirect(url_for("output"))
+
+        error_message = "Invalid username or password." if user else "User not found. Please register before login."
+
+    return render_template("login.html", error=error_message)
+
+
+@app.route("/register", methods=["GET", "POST"])
 def register():
-    if request.method == 'POST':
-        name = request.form['name']
-        user_name = request.form['user_name']
-        email = request.form['email']
-        phone = request.form['phone']
-        interesting_places = request.form.getlist('interesting_places')
-        interesting_categories = request.form.getlist('interesting_categories')
-        password = request.form['password']
-        confirm_password = request.form['confirm_password']
-        # Check if password and confirm password match
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        user_name = request.form.get("user_name", "").strip()
+        email = request.form.get("email", "").strip().lower()
+        phone = request.form.get("phone", "").strip()
+        interesting_places = request.form.getlist("interesting_places")
+        interesting_categories = request.form.getlist("interesting_categories")
+        password = request.form.get("password", "")
+        confirm_password = request.form.get("confirm_password", "")
+
         if password != confirm_password:
             flash("Password and Confirm Password do not match.", "error")
-            return redirect(url_for('register'))
-        # Check if the email is already registered
-        if User_data.query.filter_by(email=email).first():
+            return redirect(url_for("register"))
+
+        if db.session.execute(db.select(UserData).where(UserData.email == email)).scalar_one_or_none():
             flash("Email is already registered. Please Login.", "error")
-            return redirect(url_for('login'))
-        if User_data.query.filter_by(user_name=user_name).first():
+            return redirect(url_for("login"))
+
+        if db.session.execute(db.select(UserData).where(UserData.user_name == user_name)).scalar_one_or_none():
             flash("Username is already registered. Please try with another name.", "error")
-            return redirect(url_for('register'))
-        # Save the registration data to the database
-        user_data = User_data(
+            return redirect(url_for("register"))
+
+        user = UserData(
             name=name,
-            user_name = user_name,
+            user_name=user_name,
             email=email,
             phone=phone,
-            interesting_places=', '.join(interesting_places),
-            interesting_categories=', '.join(interesting_categories),
-            password=password
+            interesting_places=", ".join(interesting_places),
+            interesting_categories=", ".join(interesting_categories),
+            password_hash=generate_password_hash(password),
         )
-        db.session.add(user_data)
+        db.session.add(user)
         db.session.commit()
-        # Redirect to the login page after successful registration
         flash("Registration successful. Please login.", "success")
-        return redirect(url_for('login'))       
-    return render_template('register.html')
+        return redirect(url_for("login"))
 
-@app.route('/logout')
+    return render_template("register.html")
+
+
+@app.route("/logout")
 def logout():
     session.clear()
-    return redirect(url_for('login'))
+    return redirect(url_for("login"))
 
-if __name__ == '__main__':
-    with app.app_context():
-        db.create_all()
-    app.run(debug=True)
 
+with app.app_context():
+    db.create_all()
+
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=5000, debug=True)
