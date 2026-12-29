@@ -1,0 +1,6 @@
+﻿Flask
+Flask-SQLAlchemy
+pandas
+pyttsx3
+openai==0.28.1
+Google-Images-Search
